@@ -1,7 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { chatbotsAPI } from "../api/apiClient";
 import type { ChatBot, ChatMessage } from "../types/api";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+
+interface Thread {
+    id: number;
+    title: string;
+    updated_at: string;
+}
 
 // Query Hooks
 export function useChatbots() {
@@ -23,6 +29,24 @@ export function useChatbotDocuments(botId: number | null) {
         queryKey: ["chatbot-documents", botId],
         queryFn: () => (botId ? chatbotsAPI.getDocuments(botId) : Promise.resolve([])),
         enabled: !!botId,
+    });
+}
+
+export function useUploadMarkdown() {
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: ({
+            id,
+            filename,
+            content,
+        }: {
+            id: number;
+            filename: string;
+            content: string;
+        }) => chatbotsAPI.uploadMarkdown(id, filename, content),
+        onSuccess: (_, variables) => {
+            queryClient.invalidateQueries({ queryKey: ["chatbot-documents", variables.id] });
+        },
     });
 }
 
@@ -102,33 +126,94 @@ export function useResetChatbot() {
     });
 }
 
-export function useChat(chatbotId: number) {
+type MemoryMode = "long" | "short" | "none";
+
+export function useChat(chatbotId: number, disableMemory = false) {
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [isStreaming, setIsStreaming] = useState(false);
+    const [activeThreadId, setActiveThreadId] = useState<number | null>(null);
+    const [threads, setThreads] = useState<Thread[]>([]);
+    const [memoryMode, setMemoryMode] = useState<MemoryMode>("none");
+
+    // Skip all memory logic if disabled or no valid chatbotId
+    useEffect(() => {
+        if (disableMemory || !chatbotId) return;
+        chatbotsAPI.getChatbotInfo(chatbotId).then(info => {
+            if (info.long_term_memory) setMemoryMode("long");
+            else if (info.short_term_memory) setMemoryMode("short");
+            else setMemoryMode("none");
+        });
+    }, [chatbotId, disableMemory]);
+
+    // Reset messages when chatbot changes in playground
+    useEffect(() => {
+        if (disableMemory) {
+            setMessages([]);
+            setActiveThreadId(null);
+        }
+    }, [chatbotId, disableMemory]);
+
+    // 2. Load history based on memory mode
+    useEffect(() => {
+        if (disableMemory || !chatbotId) return;
+        if (memoryMode === "long") {
+            // Load thread list for sidebar
+            chatbotsAPI.listThreads(chatbotId).then(setThreads).catch(console.error);
+        } else if (memoryMode === "short") {
+            // Load latest thread messages silently
+            chatbotsAPI.getLatestThreadMessages(chatbotId).then(history => {
+                if (history?.length) {
+                    setMessages(history.map((m: any) => ({
+                        role: m.is_user ? "user" : "bot",
+                        content: m.content,
+                    })));
+                }
+            }).catch(console.error);
+        }
+        // "none" — nothing to load
+    }, [memoryMode, chatbotId, disableMemory]);
+
+    const loadThread = async (threadId: number) => {
+        const history = await chatbotsAPI.getThreadMessages(chatbotId, threadId);
+        setMessages(history.map((m: any) => ({
+            role: m.is_user ? "user" : "bot",
+            content: m.content,
+        })));
+        setActiveThreadId(threadId);
+    };
 
     const sendMessage = async (content: string) => {
         if (!content.trim() || isStreaming) return;
-    
-        // 1. Add User Message
+
         setMessages(prev => [...prev, { role: "user", content }]);
-        
-        // 2. Add empty Bot Message placeholder
         setMessages(prev => [...prev, { role: "bot", content: "" }]);
-        
         setIsStreaming(true);
-    
+
         try {
-            await chatbotsAPI.chatStream(chatbotId, content, (chunk) => {
-            setMessages(prev => {
-                const newMessages = [...prev];
-                const lastIndex = newMessages.length - 1;
-                newMessages[lastIndex] = {
-                ...newMessages[lastIndex],
-                content: newMessages[lastIndex].content + chunk
-                };
-                return newMessages;
-            });
-            });
+            await chatbotsAPI.chatStream(
+                chatbotId,
+                content,
+                disableMemory ? null : activeThreadId,  // null = backend creates new thread
+                (chunk, threadId) => {
+                    // Capture thread_id from first event
+                    if (!disableMemory && threadId && !activeThreadId) {
+                        setActiveThreadId(threadId);
+                        // Add new thread to sidebar list
+                        if (memoryMode === "long") {
+                            chatbotsAPI.listThreads(chatbotId).then(setThreads);
+                        }
+                    }
+                    if (chunk) {
+                    setMessages(prev => {
+                        const next = [...prev];
+                        const last = next.length - 1;
+                        next[last] = { ...next[last], content: next[last].content + chunk };
+                        return next;
+                        });
+                    }
+                },
+                disableMemory
+            );
         } catch (error) {
             console.error("Streaming failed", error);
         } finally {
@@ -136,5 +221,10 @@ export function useChat(chatbotId: number) {
         }
     };
 
-    return { messages, isStreaming, sendMessage, setMessages };
+    const newThread = () => {
+        setMessages([]);
+        setActiveThreadId(null);
+    };
+
+    return { messages, isStreaming, sendMessage, setMessages, threads, setThreads, activeThreadId, loadThread, newThread, memoryMode };
 }

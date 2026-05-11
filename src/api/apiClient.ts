@@ -1,6 +1,6 @@
 import axios from "axios";
 import type { AxiosInstance, InternalAxiosRequestConfig } from "axios";
-import type { ChatBot, Model, Document, ChatResponse, Statistics, TokenUsage, AuthResponse, LoginRequest } from "../types/api";
+import type { ChatBot, Model, Document, ChatResponse, Statistics, TokenUsage, AuthResponse, LoginRequest, ChatMessage } from "../types/api";
 
 let apiClient: AxiosInstance;
 
@@ -28,9 +28,8 @@ export function initApiClient(token?: string): AxiosInstance {
         (response) => response,
         (error) => {
         if (error.response?.status === 401) {
-            // Token expired or invalid
+            // Token expired or invalid - components will handle gracefully
             localStorage.removeItem("token");
-            window.location.href = "/login";
         }
         return Promise.reject(error);
         }
@@ -83,6 +82,14 @@ export const chatbotsAPI = {
     uploadPdfs: (id: number, files: FormData) => 
         getApiClient().post(`/chatbots/${id}/upload-pdfs`, files),
 
+    // Upload a markdown document as a text blob (new)
+    uploadMarkdown: (id: number, filename: string, content: string) => {
+        const formData = new FormData();
+        const blob = new Blob([content], { type: "text/markdown" });
+        formData.append("files", blob, filename);
+        return getApiClient().post(`/chatbots/${id}/upload-pdfs`, formData);
+    },
+
     // Delete document
     deleteDocument: (id: number) => 
         getApiClient().delete(`/chatbots/documents/${id}`),
@@ -97,8 +104,18 @@ export const chatbotsAPI = {
     resetChat: (id: number) => 
         getApiClient().delete(`/chatbots/${id}/reset`),
 
+    getMessages: (chatbotId: number) =>
+        getApiClient().get<ChatMessage[]>(`/chatbots/${chatbotId}/messages`).then(r => r.data),
+
+    getChatbotInfo: (chatbotId: number) =>
+        getApiClient().get(`/chatbots/${chatbotId}/info`).then(r => r.data),
+    
+    // Short term: get the single latest thread's messages
+    getLatestThreadMessages: (chatbotId: number) =>
+        getApiClient().get(`/chatbots/${chatbotId}/threads/latest/messages`).then(r => r.data),
+
     // Stream function
-    async chatStream(id: number, message: string, onChunk: (content: string) => void) {
+    async chatStream(id: number, message: string, threadId: number | null, onChunk: (chunk: string, threadId?: number) => void, disableMemory = false) {
         const baseURL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
         const response = await fetch(`${baseURL}/chatbots/${id}/chat`, {
@@ -106,7 +123,7 @@ export const chatbotsAPI = {
         headers: { 
             'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({ message, thread_id: threadId, disable_memory: disableMemory }),
         });
 
         if (!response.body) throw new Error("No response body");
@@ -131,14 +148,29 @@ export const chatbotsAPI = {
             if (dataStr === "[DONE]") return;
 
             try {
-            const data = JSON.parse(dataStr);
-            if (data.content) onChunk(data.content);
+                const data = JSON.parse(dataStr);
+                if (data.thread_id) onChunk("", data.thread_id);  // ← thread_id event
+                if (data.content) onChunk(data.content);
             } catch (e) {
-            console.error("Parse error", e);
+                console.error("Parse error", e);
             }
         }
         }
-    }
+    },
+
+    // Add these to chatbotsAPI
+    createThread: (chatbotId: number) =>
+        getApiClient().post(`/chatbots/${chatbotId}/threads`).then(r => r.data),
+
+    listThreads: (chatbotId: number) =>
+        getApiClient().get(`/chatbots/${chatbotId}/threads`).then(r => r.data),
+
+    getThreadMessages: (chatbotId: number, threadId: number) =>
+        getApiClient().get(`/chatbots/${chatbotId}/threads/${threadId}/messages`).then(r => r.data),
+
+    deleteThread: (chatbotId: number, threadId: number) =>
+        getApiClient().delete(`/chatbots/${chatbotId}/threads/${threadId}`),
+
 };
 
 // ============ MODEL ENDPOINTS ============

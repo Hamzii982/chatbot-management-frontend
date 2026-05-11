@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useChatbots, useChatbotChat, useResetChatbot } from "../hooks/useChatbots";
+import { useChatbots, useChatbotChat, useResetChatbot, useChat } from "../hooks/useChatbots";
 import { 
     Send, 
     Bot, 
@@ -9,41 +9,28 @@ import {
     Eraser, 
     FileSearch 
 } from "lucide-react";
-import type { ChatMessage } from "../types/api";
+// import type { ChatMessage } from "../types/api";
 
 export default function Playground() {
     const [selectedBotId, setSelectedBotId] = useState<string>("");
     const [input, setInput] = useState("");
-    const [messages, setMessages] = useState<ChatMessage[]>([]);
+    // const [messages, setMessages] = useState<ChatMessage[]>([]);
+
+    // We pass Number(selectedBotId) - Note: If id changes, hook needs to handle it.
+    const { messages, isStreaming, sendMessage, setMessages } = useChat(Number(selectedBotId), true);
 
     const { data: chatbots } = useChatbots();
     const chatMutation = useChatbotChat();
     const resetMutation = useResetChatbot();
 
-    const handleSend = () => {
-        if (!input.trim() || !selectedBotId) return;
+    const handleSend = async () => {
+        if (!input.trim() || !selectedBotId || isStreaming) return;
         const userMsg = input;
-        setMessages([...messages, { role: "human", content: userMsg }]);
+        // setMessages([...messages, { role: "user", content: userMsg }]);
         setInput("");
-        chatMutation.mutate(
-        { id: Number(selectedBotId), message: userMsg },
-        {
-            onSuccess: (data) => {
-            setMessages((prev) => [...prev, { 
-                role: "ai", 
-                content: data.response, 
-                sources: data.sources 
-            }]);
-            },
-            onError: (error) => {
-            console.error("Fehler beim Senden der Nachricht:", error);
-            setMessages((prev) => [...prev, { 
-                role: "ai", 
-                content: "Entschuldigung, es ist ein Fehler aufgetreten. Bitte versuchen Sie es erneut." 
-            }]);
-            },
-        }
-        );
+
+        // sendMessage already handles the "bot" placeholder and the stream
+        await sendMessage(userMsg);
     };
 
     const clearChat = () => {
@@ -118,16 +105,16 @@ export default function Playground() {
             )}
 
             {messages.map((msg, i) => (
-                <div key={i} className={`flex gap-4 ${msg.role === 'human' ? 'flex-row-reverse' : ''}`}>
+                <div key={i} className={`flex gap-4 ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}>
                 <div className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 shadow-sm ${
-                    msg.role === 'human' ? 'bg-slate-900 text-white' : 'bg-blue-600 text-white'
+                    msg.role === 'user' ? 'bg-slate-900 text-white' : 'bg-blue-600 text-white'
                 }`}>
-                    {msg.role === 'human' ? <User size={18} /> : <Bot size={18} />}
+                    {msg.role === 'user' ? <User size={18} /> : <Bot size={18} />}
                 </div>
                 
-                <div className={`flex flex-col gap-2 max-w-[80%] ${msg.role === 'human' ? 'items-end' : ''}`}>
+                <div className={`flex flex-col gap-2 max-w-[80%] ${msg.role === 'user' ? 'items-end' : ''}`}>
                     <div className={`p-4 rounded-2xl text-sm leading-relaxed ${
-                    msg.role === 'human' 
+                    msg.role === 'user' 
                         ? 'bg-blue-600 text-white rounded-tr-none' 
                         : 'bg-slate-100 text-slate-800 rounded-tl-none'
                     }`}>
